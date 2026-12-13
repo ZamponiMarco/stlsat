@@ -17,8 +17,8 @@ fn main() {
         tracing::info_span!("main", trace_id = format!("{:x}", rand::random::<u128>())).entered();
 
     let (options, tableau_options, filename) = get_config(ConfigSource::Cli);
-    let file_content = fs::read_to_string(&filename).unwrap();
-    let formula = file_content.lines().next().unwrap();
+    let file_content = fs::read_to_string(&filename).unwrap().replace(['\n', '\r', '\t'], " ");
+    let formula = file_content.as_str();
 
     tracing::info!(filename = %filename, "file_read");
 
