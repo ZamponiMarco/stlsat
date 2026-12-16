@@ -59,9 +59,8 @@ Run `stlsat --help` to see the options and their current defaults.
 
 #### STL input syntax
 
-An input file must contain one complete formula on its first line. Additional
-lines are ignored. In particular, do not put a blank or comment line before the
-formula.
+An input file must contain one complete formula.
+Comments are not supported.
 
 The accepted syntax can be summarized as follows:
 
