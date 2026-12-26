@@ -42,7 +42,9 @@ enum JobState {
 
 enum JobOutcome {
     Decomposed(Frame),
-    Final(JobState),
+    Sat(Node),
+    Unsat,
+    Unknown,
 }
 
 struct Frame {
@@ -259,36 +261,30 @@ impl Tableau {
 
             // Case 2: still has children — process next child
             job.solver.borrow_mut().push();
-            let implies = child.implies.is_some();
             let outcome =
                 self.process_job(child, job.node.current_time, &mut job.solver, job.depth);
-
             match outcome {
-                // Case 2.1: child has result — handle and re-push job
-                JobOutcome::Final(res) => {
-                    match res {
-                        JobState::Sat if !implies => {
-                            job.children.clear();
-                            job.result = Some(JobState::Sat);
-                        }
-                        JobState::Undefined => job.result = Some(JobState::Undefined),
-                        JobState::Unsat => {
-                            job.result = Some(JobState::Unsat);
-                            if job.node.implies.is_some() {
-                                job.children.clear();
-                            }
-                        }
-                        _ => {}
-                    }
-                    job.solver.borrow_mut().pop();
-                    stack.push_front(job);
-                }
-                // Case 2.2: child needs decomposition — push both jobs in order
                 JobOutcome::Decomposed(new_job) => {
                     stack.push_front(job);
                     stack.push_front(new_job);
+                    continue;
+                }
+                JobOutcome::Sat(terminal) => {
+                    if terminal.implies.is_none() {
+                        job.children.clear();
+                        job.result = Some(JobState::Sat);
+                    }
+                }
+                JobOutcome::Unknown => job.result = Some(JobState::Undefined),
+                JobOutcome::Unsat => {
+                    job.result = Some(JobState::Unsat);
+                    if job.node.implies.is_some() {
+                        job.children.clear();
+                    }
                 }
             }
+            job.solver.borrow_mut().pop();
+            stack.push_front(job);
         }
         panic!("Tableau loop exited unexpectedly");
     }
@@ -301,7 +297,7 @@ impl Tableau {
         depth: usize,
     ) -> JobOutcome {
         if depth >= self.tableau_options.max_depth {
-            return JobOutcome::Final(JobState::Undefined);
+            return JobOutcome::Unknown;
         }
 
         if !solver.borrow_mut().check(&node) {
@@ -310,7 +306,7 @@ impl Tableau {
             {
                 core.add_to_unsat_core(new_core);
             }
-            return JobOutcome::Final(JobState::Unsat);
+            return JobOutcome::Unsat;
         }
 
         if let Some(store) = &mut self.store
@@ -318,7 +314,7 @@ impl Tableau {
         {
             let rejected_node = (&node).into();
             if store.check_rejected(&rejected_node) {
-                return JobOutcome::Final(JobState::Unsat);
+                return JobOutcome::Unsat;
             }
         }
 
@@ -326,7 +322,7 @@ impl Tableau {
             if let Some(trace) = &mut self.trace_builder {
                 trace.add_node(&node);
             }
-            return JobOutcome::Final(JobState::Sat);
+            return JobOutcome::Sat(node);
         };
 
         self.add_graph_children(&node, &children);
