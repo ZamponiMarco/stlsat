@@ -1,3 +1,4 @@
+use crate::sat::SatResult;
 use std::collections::BTreeMap;
 
 use z3::Solver;
@@ -26,7 +27,7 @@ impl SmtSolver {
         }
     }
 
-    pub fn make_smt_from_str(&mut self, formula: &str) -> Option<bool> {
+    pub fn make_smt_from_str(&mut self, formula: &str) -> SatResult {
         // Parsing Stage
         let parsed = parse_formula(formula);
         let formula = match parsed {
@@ -46,7 +47,7 @@ impl SmtSolver {
         self.make_smt_from_formula(formula)
     }
 
-    pub fn make_smt_from_formula(&mut self, formula: Formula) -> Option<bool> {
+    pub fn make_smt_from_formula(&mut self, formula: Formula) -> SatResult {
         let solver = Solver::new();
 
         let time_horizon = formula.horizon() as usize;
@@ -54,11 +55,7 @@ impl SmtSolver {
 
         solver.assert(smt_formula);
 
-        match solver.check() {
-            z3::SatResult::Sat => Some(true),
-            z3::SatResult::Unsat => Some(false),
-            z3::SatResult::Unknown => None,
-        }
+        solver.check().into()
     }
 
     fn encode_formula(&mut self, formula: Formula, time: i32, time_horizon: usize) -> Bool {

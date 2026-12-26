@@ -5,6 +5,7 @@ use std::rc::Rc;
 use dot_graph::{Graph, Kind};
 
 use crate::formula::parser::parse_formula;
+use crate::sat::SatResult;
 use crate::sat::config::{GeneralOptions, TableauOptions};
 use crate::sat::tableau::core::UnsatCore;
 use crate::sat::tableau::node::{Node, NodeFormula};
@@ -86,7 +87,7 @@ impl Tableau {
         }
     }
 
-    pub fn make_tableau_from_str(&mut self, formula: &str) -> Option<bool> {
+    pub fn make_tableau_from_str(&mut self, formula: &str) -> SatResult {
         // Parsing Stage
         let formula_ast = match parse_formula(formula) {
             Ok((remaining, formula_ast)) => {
@@ -108,7 +109,7 @@ impl Tableau {
         self.make_tableau_from_root(root)
     }
 
-    pub fn make_tableau_from_root(&mut self, mut root: Node) -> Option<bool> {
+    pub fn make_tableau_from_root(&mut self, mut root: Node) -> SatResult {
         self.normalize_root(&mut root);
         self.initialize_root(&root);
         self.solve_root(root)
@@ -139,7 +140,7 @@ impl Tableau {
         self.add_graph_node(root);
     }
 
-    fn solve_root(&mut self, root: Node) -> Option<bool> {
+    fn solve_root(&mut self, root: Node) -> SatResult {
         let mut solver = Solver::factory(
             self.tableau_options.unsat_core_extraction,
             self.options.mltl,
@@ -149,7 +150,7 @@ impl Tableau {
         solver.push();
 
         if !solver.check(&root) {
-            return Some(false);
+            return SatResult::Unsat;
         }
 
         let Some(children) = self.decompose(&root) else {
@@ -157,14 +158,14 @@ impl Tableau {
                 trace.add_node(&root);
                 self.trace = Some(trace.freeze());
             }
-            return Some(true);
+            return SatResult::Sat;
         };
         self.add_graph_children(&root, &children);
 
         self.tableau_loop(root, children, solver)
     }
 
-    fn tableau_loop(&mut self, root: Node, children: Vec<Node>, solver: Solver) -> Option<bool> {
+    fn tableau_loop(&mut self, root: Node, children: Vec<Node>, solver: Solver) -> SatResult {
         fn merge_results(
             previous: Option<JobState>,
             current: JobState,
@@ -212,10 +213,10 @@ impl Tableau {
                             if let Some(trace) = self.trace_builder.take() {
                                 self.trace = Some(trace.freeze());
                             }
-                            Some(true)
+                            SatResult::Sat
                         }
-                        Some(JobState::Unsat) => Some(false),
-                        Some(JobState::Undefined) => None,
+                        Some(JobState::Unsat) => SatResult::Unsat,
+                        Some(JobState::Undefined) => SatResult::Unknown,
                         None => panic!(),
                     };
                 };

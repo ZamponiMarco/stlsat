@@ -20,7 +20,7 @@ STLSAT_BIN = os.environ.get("STLSAT_BIN") or shutil.which("stlsat") or os.path.e
 ENGINES = ("tableau", "fol", "smt")
 SOLVERS = ("auto", "z3", "dl")
 
-_RESULT_RE = re.compile(r"result:\s*(Some\(true\)|Some\(false\)|None)")
+_RESULT_RE = re.compile(r"result:\s*(sat|unsat|unknown|Some\(true\)|Some\(false\)|None)")
 _DURATION_RE = re.compile(r"DURATION_SEC:\s*([0-9.eE+-]+)")
 _UNSAT_CORE_RE = re.compile(r"Unsat core:\s*(.+)")
 _TRACE_LEN_RE = re.compile(r"Trace length:\s*(\d+)")
@@ -180,8 +180,10 @@ def check_formula(
         }
 
     m = _RESULT_RE.search(stdout)
+    verdict = m.group(1) if m else "unknown"
+    # Also support binaries predating the shared verdict type.
     verdict = {"Some(true)": "sat", "Some(false)": "unsat", "None": "unknown"}.get(
-        m.group(1) if m else "", "unknown"
+        verdict, verdict
     )
     dm = _DURATION_RE.search(stdout)
     cm = _UNSAT_CORE_RE.search(stdout)

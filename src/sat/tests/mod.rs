@@ -1,3 +1,4 @@
+use crate::sat::SatResult;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -14,7 +15,7 @@ pub(crate) struct SolverCase {
 pub(crate) fn run_solver_case(
     engine: &'static str,
     case: SolverCase,
-    run: fn(&str, bool) -> Option<bool>,
+    run: fn(&str, bool) -> SatResult,
     timeout: Duration,
 ) {
     let (tx, rx) = mpsc::channel();
@@ -40,12 +41,18 @@ pub(crate) fn run_solver_case(
     };
 
     match actual {
-        Some(actual) => assert_eq!(
-            actual, case.expected,
+        SatResult::Sat | SatResult::Unsat => assert_eq!(
+            actual,
+            if case.expected {
+                SatResult::Sat
+            } else {
+                SatResult::Unsat
+            },
             "{engine}::{} returned the wrong result for {}",
-            case.name, case.formula
+            case.name,
+            case.formula
         ),
-        None => eprintln!(
+        SatResult::Unknown => eprintln!(
             "warning: {engine}::{} returned unknown for {}; expected {}",
             case.name, case.formula, case.expected
         ),
@@ -120,3 +127,15 @@ macro_rules! solver_engine_tests {
 }
 
 pub(crate) use solver_engine_tests;
+
+#[test]
+fn verdicts_preserve_z3_results_and_cli_spelling() {
+    for (input, expected, output) in [
+        (z3::SatResult::Sat, SatResult::Sat, "sat"),
+        (z3::SatResult::Unsat, SatResult::Unsat, "unsat"),
+        (z3::SatResult::Unknown, SatResult::Unknown, "unknown"),
+    ] {
+        assert_eq!(SatResult::from(input), expected);
+        assert_eq!(expected.to_string(), output);
+    }
+}

@@ -1,6 +1,7 @@
 use std::fs;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+use stlsat::sat::SatResult;
 use stlsat::sat::fol::FolSolver;
 use stlsat::sat::smt::SmtSolver;
 use tracing_subscriber::prelude::*;
@@ -37,18 +38,14 @@ fn run_smt(example: &str, options: GeneralOptions) {
     let res = smt_solver.make_smt_from_str(example);
     let duration = start.elapsed();
 
-    tracing::info!(duration = %duration.as_secs_f64(), result = ?res, "smt_solved");
+    tracing::info!(duration = %duration.as_secs_f64(), result = %res, "smt_solved");
 
     if std::env::var("STLSAT_SILENT").as_deref() == Ok("1") {
         // Silent mode
     } else if smt_solver.options.smtlib_result {
-        match res {
-            Some(true) => println!("sat"),
-            Some(false) => println!("unsat"),
-            None => println!("unknown"),
-        }
+        println!("{res}");
     } else {
-        println!("SMT result: {res:?}");
+        println!("SMT result: {res}");
         println!("DURATION_SEC: {:.6}", duration.as_secs_f64());
     }
 }
@@ -59,18 +56,14 @@ fn run_fol(example: &str, options: GeneralOptions) {
     let res = fol_solver.make_fol_from_str(example);
     let duration = start.elapsed();
 
-    tracing::info!(duration = %duration.as_secs_f64(), result = ?res, "fol_solved");
+    tracing::info!(duration = %duration.as_secs_f64(), result = %res, "fol_solved");
 
     if std::env::var("STLSAT_SILENT").as_deref() == Ok("1") {
         // Silent mode
     } else if fol_solver.options.smtlib_result {
-        match res {
-            Some(true) => println!("sat"),
-            Some(false) => println!("unsat"),
-            None => println!("unknown"),
-        }
+        println!("{res}");
     } else {
-        println!("FOL result: {res:?}");
+        println!("FOL result: {res}");
         println!("DURATION_SEC: {:.6}", duration.as_secs_f64());
     }
 }
@@ -81,18 +74,14 @@ fn run_tableau(example: &str, options: GeneralOptions, tableau_options: TableauO
     let res = tableau.make_tableau_from_str(example);
     let duration = start.elapsed();
 
-    tracing::info!(duration = %duration.as_secs_f64(), result = ?res, "tableau_solved");
+    tracing::info!(duration = %duration.as_secs_f64(), result = %res, "tableau_solved");
 
     if std::env::var("STLSAT_SILENT").as_deref() == Ok("1") {
         return;
     } else if tableau.options.smtlib_result {
-        match res {
-            Some(true) => println!("sat"),
-            Some(false) => println!("unsat"),
-            None => println!("unknown"),
-        }
+        println!("{res}");
     } else {
-        println!("Tableau result: {res:?}");
+        println!("Tableau result: {res}");
         println!("DURATION_SEC: {:.6}", duration.as_secs_f64());
     }
 
@@ -106,7 +95,7 @@ fn run_tableau(example: &str, options: GeneralOptions, tableau_options: TableauO
     }
 
     if let Some(core) = &tableau.unsat_core
-        && matches!(res, Some(false))
+        && res == SatResult::Unsat
     {
         println!(
             "Unsat core: {}",

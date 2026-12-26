@@ -1,6 +1,7 @@
+use crate::sat::SatResult;
 use crate::sat::{config::GeneralOptions, smt::SmtSolver, tests::solver_engine_tests};
 
-fn make_test(formula_str: &str, mltl: bool) -> Option<bool> {
+fn make_test(formula_str: &str, mltl: bool) -> SatResult {
     let general = GeneralOptions {
         mltl,
         ..Default::default()

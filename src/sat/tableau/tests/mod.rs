@@ -1,10 +1,11 @@
+use crate::sat::SatResult;
 use crate::sat::{
     config::{GeneralOptions, TableauOptions},
     tableau::Tableau,
     tests::solver_engine_tests,
 };
 
-fn make_test(formula_str: &str, mltl: bool) -> Option<bool> {
+fn make_test(formula_str: &str, mltl: bool) -> SatResult {
     let general = GeneralOptions {
         mltl,
         ..Default::default()
@@ -31,7 +32,7 @@ fn test_terminal_sat_trace(#[case] formula: &str, #[case] expected: &str) {
         ..Default::default()
     };
     let mut tableau = Tableau::new(GeneralOptions::default(), options);
-    assert_eq!(tableau.make_tableau_from_str(formula), Some(true));
+    assert_eq!(tableau.make_tableau_from_str(formula), SatResult::Sat);
     let trace = tableau.trace.expect("SAT should produce a trace");
     assert_eq!(trace.length(), 0);
     let states = trace.full_trace();
@@ -50,6 +51,6 @@ fn test_depth_reached() {
     let mut tableau = Tableau::new(general, options);
     assert_eq!(
         tableau.make_tableau_from_str("(G[0,1000] F[0, 100] a) || (a && !a)"),
-        None
+        SatResult::Unknown
     );
 }
