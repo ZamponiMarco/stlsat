@@ -54,3 +54,79 @@ fn test_depth_reached() {
         SatResult::Unknown
     );
 }
+
+#[rstest::rstest]
+#[case(0, "a", SatResult::Sat)]
+#[case(0, "a && !a", SatResult::Unsat)]
+#[case(0, "a || b", SatResult::Unknown)]
+#[case(1, "a || b", SatResult::Sat)]
+fn depth_limit_counts_edges_from_root(
+    #[case] max_depth: usize,
+    #[case] formula: &str,
+    #[case] expected: SatResult,
+) {
+    let options = TableauOptions {
+        max_depth,
+        formula_optimizations: false,
+        formula_simplifications: false,
+        ..Default::default()
+    };
+    let mut tableau = Tableau::new(GeneralOptions::default(), options);
+    assert_eq!(tableau.make_tableau_from_str(formula), expected);
+}
+
+#[rstest::rstest]
+#[case(false)]
+#[case(true)]
+fn backtracking_restores_parent_constraints(#[case] memoization: bool) {
+    let options = TableauOptions {
+        formula_optimizations: false,
+        formula_simplifications: false,
+        memoization,
+        trace_extraction: true,
+        ..Default::default()
+    };
+    let mut tableau = Tableau::new(GeneralOptions::default(), options);
+    let result = tableau.make_tableau_from_str("(a && F[1,1] b && G[1,1] !b) || (!a && F[1,1] c)");
+    assert_eq!(result, SatResult::Sat);
+    let trace = tableau.trace.unwrap();
+    assert!(trace.eval(0).iter().any(|f| f.to_string() == "(!a)"));
+    assert!(trace.eval(1).iter().any(|f| f.to_string() == "c"));
+}
+
+#[rstest::rstest]
+#[case::unknown_then_unsat("F[1,1] a || false", SatResult::Unknown)]
+#[case::unsat_then_unknown("false || F[1,1] a", SatResult::Unknown)]
+#[case::unknown_then_sat("F[1,1] a || b", SatResult::Sat)]
+#[case::sat_then_unknown("b || F[1,1] a", SatResult::Sat)]
+#[case::both_unsat("false || false", SatResult::Unsat)]
+#[case::both_unknown("F[1,1] a || F[1,1] b", SatResult::Unknown)]
+fn disjunction_at_depth_limit(#[case] formula: &str, #[case] expected: SatResult) {
+    let options = TableauOptions {
+        max_depth: 1,
+        formula_optimizations: false,
+        formula_simplifications: false,
+        ..Default::default()
+    };
+    let mut tableau = Tableau::new(GeneralOptions::default(), options);
+    assert_eq!(tableau.make_tableau_from_str(formula), expected);
+}
+
+#[rstest::rstest]
+#[case(true)]
+#[case(false)]
+fn auxiliary_branch_keeps_unexplored_alternatives(#[case] simple_first: bool) {
+    let options = TableauOptions {
+        max_depth: 2,
+        simple_first,
+        formula_optimizations: false,
+        formula_simplifications: false,
+        ..Default::default()
+    };
+    let mut tableau = Tableau::new(GeneralOptions::default(), options);
+    // Trying F now fails immediately. Postponing it needs another level.
+    assert_eq!(
+        tableau.make_tableau_from_str("F[1,2] false && G[1,2] F[0,1] c"),
+        SatResult::Unknown
+    );
+}

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use dot_graph::{Graph, Kind};
@@ -33,26 +32,51 @@ pub struct Tableau {
     pub trace: Option<Trace>,
 }
 
-#[derive(Clone, Copy)]
-enum JobState {
-    Sat,
-    Unsat,
-    Undefined,
-}
-
-enum JobOutcome {
-    Decomposed(Frame),
-    Sat(Node),
-    Unsat,
-    Unknown,
+enum FrameState {
+    Pending,
+    Exploring {
+        children: std::vec::IntoIter<Node>,
+        result: SatResult,
+    },
+    Completed(SatResult),
 }
 
 struct Frame {
     node: Node,
-    children: VecDeque<Node>,
-    depth: usize,
     solver: Rc<RefCell<Solver>>,
-    result: Option<JobState>,
+    state: FrameState,
+}
+
+impl Frame {
+    fn new(node: Node, solver: Rc<RefCell<Solver>>) -> Self {
+        Self {
+            node,
+            solver,
+            state: FrameState::Pending,
+        }
+    }
+
+    fn propagate_child(&mut self, child: &Node, outcome: SatResult) {
+        let FrameState::Exploring { children, result } = &mut self.state else {
+            unreachable!("only exploring frames have children");
+        };
+
+        let auxiliary = child.implies.is_some();
+        match outcome {
+            // A failed auxiliary check rules out the main branch.
+            SatResult::Unsat if auxiliary => {
+                *children = Default::default();
+                *result = SatResult::Unsat;
+            }
+            // Only a main branch can establish satisfiability.
+            SatResult::Sat if !auxiliary => {
+                *children = Default::default();
+                *result = SatResult::Sat;
+            }
+            SatResult::Unknown if !auxiliary => *result = SatResult::Unknown,
+            _ => {}
+        }
+    }
 }
 
 impl Tableau {
@@ -143,203 +167,131 @@ impl Tableau {
     }
 
     fn solve_root(&mut self, root: Node) -> SatResult {
-        let mut solver = Solver::factory(
+        let solver = Solver::factory(
             self.tableau_options.unsat_core_extraction,
             self.options.mltl,
             self.tableau_options.solver,
             &root,
         );
-        solver.push();
-
-        if !solver.check(&root) {
-            return SatResult::Unsat;
+        let result = self.tableau_loop(root, solver);
+        if result == SatResult::Sat
+            && let Some(builder) = self.trace_builder.take()
+        {
+            self.trace = Some(builder.freeze());
         }
-
-        let Some(children) = self.decompose(&root) else {
-            if let Some(mut trace) = self.trace_builder.take() {
-                trace.add_node(&root);
-                self.trace = Some(trace.freeze());
-            }
-            return SatResult::Sat;
-        };
-        self.add_graph_children(&root, &children);
-
-        self.tableau_loop(root, children, solver)
+        result
     }
 
-    fn tableau_loop(&mut self, root: Node, children: Vec<Node>, solver: Solver) -> SatResult {
-        fn merge_results(
-            previous: Option<JobState>,
-            current: JobState,
-            implies: bool,
-        ) -> Option<JobState> {
-            match (previous, current) {
-                (prev, JobState::Sat) => {
-                    if implies {
-                        prev
-                    } else {
-                        Some(JobState::Sat)
-                    }
-                }
+    fn tableau_loop(&mut self, root: Node, solver: Solver) -> SatResult {
+        let mut stack = vec![Frame::new(root, Rc::new(RefCell::new(solver)))];
 
-                (Some(JobState::Sat), JobState::Undefined) => Some(JobState::Sat),
-                (_, JobState::Undefined) => Some(JobState::Undefined),
+        loop {
+            let (frame, ancestors) = stack.split_last_mut().expect("active frame");
+            let advances_time = ancestors
+                .last()
+                .is_some_and(|parent| parent.node.current_time < frame.node.current_time);
 
-                (Some(JobState::Sat), JobState::Unsat) => Some(JobState::Sat),
-                (Some(JobState::Undefined), JobState::Unsat) => Some(JobState::Undefined),
-                (_, JobState::Unsat) => Some(JobState::Unsat),
-            }
-        }
-
-        let mut stack = VecDeque::new();
-        stack.push_front(Frame {
-            node: root,
-            children: children.into(),
-            depth: 0,
-            solver: Rc::new(RefCell::new(solver)),
-            result: None,
-        });
-
-        while let Some(mut job) = stack.pop_front() {
-            // Case 1: no more children — finalize frame
-            let Some(child) = job.children.pop_front() else {
-                // Case 1.1: no parent — done
-                let Some(parent) = stack.front_mut() else {
-                    return match job.result {
-                        Some(JobState::Sat) => {
-                            if let Some(trace) = &mut self.trace_builder
-                                && job.node.is_poised()
-                            {
-                                trace.add_node(&job.node);
-                            }
-                            if let Some(trace) = self.trace_builder.take() {
-                                self.trace = Some(trace.freeze());
-                            }
-                            SatResult::Sat
-                        }
-                        Some(JobState::Unsat) => SatResult::Unsat,
-                        Some(JobState::Undefined) => SatResult::Unknown,
-                        None => panic!(),
+            match &mut frame.state {
+                // Check the node and decompose it if needed.
+                FrameState::Pending => {
+                    frame.state = match self.check_node(frame, ancestors.len(), advances_time) {
+                        Some(result) => FrameState::Completed(result),
+                        None => self.decompose_node(frame, advances_time),
                     };
-                };
-
-                // Case 1.2: has parent — propagate result
-                parent.solver.borrow_mut().pop();
-                let res = job.result.expect("Job result should be set");
-                let implies = job.node.implies.is_some();
-                parent.result = merge_results(parent.result, res, implies);
-
-                match res {
-                    JobState::Sat => {
-                        if implies {
-                            if let Some(trace) = &mut self.trace_builder {
-                                trace.reset();
-                            }
-                        } else {
-                            parent.children.clear();
-                            if let Some(trace) = &mut self.trace_builder
-                                && job.node.is_poised()
-                            {
-                                trace.add_node(&job.node);
-                            }
-                        }
-                    }
-                    JobState::Unsat => {
-                        if implies {
-                            parent.children.clear();
-                        }
-                        if parent.node.current_time < job.node.current_time
-                            && let Some(store) = &mut self.store
-                        {
-                            store.add_rejected((&job.node).into());
-                        }
-                    }
-                    _ => {}
                 }
-                continue;
-            };
-
-            // Case 2: still has children — process next child
-            job.solver.borrow_mut().push();
-            let outcome =
-                self.process_job(child, job.node.current_time, &mut job.solver, job.depth);
-            match outcome {
-                JobOutcome::Decomposed(new_job) => {
-                    stack.push_front(job);
-                    stack.push_front(new_job);
-                    continue;
-                }
-                JobOutcome::Sat(terminal) => {
-                    if terminal.implies.is_none() {
-                        job.children.clear();
-                        job.result = Some(JobState::Sat);
+                FrameState::Exploring { children, result } => {
+                    if let Some(child) = children.next() {
+                        // Visit the next child.
+                        let child = Frame::new(child, Rc::clone(&frame.solver));
+                        stack.push(child);
+                    } else {
+                        // Record the result of the completed subtree.
+                        match *result {
+                            SatResult::Sat => self.update_trace(&frame.node),
+                            SatResult::Unsat if advances_time => self.cache_rejection(&frame.node),
+                            _ => {}
+                        }
+                        frame.state = FrameState::Completed(*result);
                     }
                 }
-                JobOutcome::Unknown => job.result = Some(JobState::Undefined),
-                JobOutcome::Unsat => {
-                    job.result = Some(JobState::Unsat);
-                    if job.node.implies.is_some() {
-                        job.children.clear();
-                    }
+                // Pass the result to the parent or return it at the root.
+                FrameState::Completed(result) => {
+                    let Some(parent) = ancestors.last_mut() else {
+                        return *result;
+                    };
+                    parent.solver.borrow_mut().pop();
+                    parent.propagate_child(&frame.node, *result);
+                    stack.pop();
                 }
             }
-            job.solver.borrow_mut().pop();
-            stack.push_front(job);
         }
-        panic!("Tableau loop exited unexpectedly");
     }
 
-    fn process_job(
+    fn check_node(
         &mut self,
-        node: Node,
-        parent_time: i32,
-        solver: &mut Rc<RefCell<Solver>>,
+        frame: &Frame,
         depth: usize,
-    ) -> JobOutcome {
-        if depth >= self.tableau_options.max_depth {
-            return JobOutcome::Unknown;
+        advances_time: bool,
+    ) -> Option<SatResult> {
+        let node = &frame.node;
+        let mut solver = frame.solver.borrow_mut();
+        solver.push();
+        if depth > self.tableau_options.max_depth {
+            return Some(SatResult::Unknown);
         }
 
-        if !solver.borrow_mut().check(&node) {
-            if let Some(core) = &mut self.unsat_core
-                && let Some(new_core) = solver.borrow_mut().extract_unsat_core()
+        if !solver.check(node) {
+            if depth > 0
+                && let Some(core) = &mut self.unsat_core
+                && let Some(new_core) = solver.extract_unsat_core()
             {
                 core.add_to_unsat_core(new_core);
             }
-            return JobOutcome::Unsat;
+            return Some(SatResult::Unsat);
         }
 
-        if let Some(store) = &mut self.store
-            && parent_time < node.current_time
+        if advances_time
+            && let Some(store) = &self.store
+            && store.check_rejected(&node.into())
         {
-            let rejected_node = (&node).into();
-            if store.check_rejected(&rejected_node) {
-                return JobOutcome::Unsat;
-            }
+            return Some(SatResult::Unsat);
         }
 
-        let Some(children) = self.decompose(&node) else {
+        None
+    }
+
+    fn decompose_node(&mut self, frame: &mut Frame, advances_time: bool) -> FrameState {
+        let node = &frame.node;
+        let Some(children) = self.decompose(node) else {
             if let Some(trace) = &mut self.trace_builder {
-                trace.add_node(&node);
+                trace.add_node(node);
             }
-            return JobOutcome::Sat(node);
+            return FrameState::Completed(SatResult::Sat);
         };
+        self.add_graph_children(node, &children);
+        if advances_time {
+            let next = frame.solver.borrow().empty_solver();
+            frame.solver = Rc::new(RefCell::new(next));
+        }
+        FrameState::Exploring {
+            children: children.into_iter(),
+            result: SatResult::Unsat,
+        }
+    }
 
-        self.add_graph_children(&node, &children);
+    fn update_trace(&mut self, node: &Node) {
+        if let Some(trace) = &mut self.trace_builder {
+            if node.implies.is_some() {
+                trace.reset();
+            } else if node.is_poised() {
+                trace.add_node(node);
+            }
+        }
+    }
 
-        let solver_ref = if parent_time < node.current_time {
-            Rc::new(RefCell::new(solver.borrow().empty_solver()))
-        } else {
-            solver.clone()
-        };
-
-        let job = Frame {
-            node,
-            children: children.into(),
-            depth: depth + 1,
-            solver: solver_ref,
-            result: None,
-        };
-        JobOutcome::Decomposed(job)
+    fn cache_rejection(&mut self, node: &Node) {
+        if let Some(store) = &mut self.store {
+            store.add_rejected(node.into());
+        }
     }
 }
