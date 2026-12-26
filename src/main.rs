@@ -103,20 +103,17 @@ fn run_tableau(example: &str, options: GeneralOptions, tableau_options: TableauO
         );
     }
 
-    if let Some(trace) = &tableau.trace {
+    if let SatResult::Sat(Some(trace)) = res {
         println!("Trace length: {}", trace.length());
         println!("[");
-        for (i, seq) in trace.full_trace().iter().enumerate() {
+        let states = trace.full_trace();
+        for (i, seq) in states.iter().enumerate() {
             let inner = seq
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            let comma = if i + 1 < trace.full_trace().len() {
-                ","
-            } else {
-                ""
-            };
+            let comma = if i + 1 < states.len() { "," } else { "" };
             println!("  [{inner}]{comma}");
         }
         println!("]");

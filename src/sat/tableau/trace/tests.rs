@@ -1,6 +1,7 @@
+use super::extract_state;
 use crate::{
     formula::parser::parse_formula,
-    sat::tableau::{node::Node, trace::TraceBuilder},
+    sat::{tableau::node::Node, trace::Trace},
 };
 
 #[test]
@@ -23,10 +24,7 @@ fn deduplicates_literals_without_changing_source_ids_or_polarity() {
     let (_, terminal_formula) = parse_formula("b").unwrap();
     let mut terminal = Node::from_operands(vec![terminal_formula.clone().into()]);
     terminal.current_time = 2;
-    let mut builder = TraceBuilder::new();
-    builder.add_node(&terminal);
-    builder.add_node(&node);
-    let trace = builder.freeze();
+    let trace = Trace::new(vec![extract_state(&node), extract_state(&terminal)]);
 
     assert_eq!(node.operands, original);
     assert_eq!(trace.eval(0), expected);

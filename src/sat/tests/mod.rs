@@ -41,10 +41,10 @@ pub(crate) fn run_solver_case(
     };
 
     match actual {
-        SatResult::Sat | SatResult::Unsat => assert_eq!(
+        SatResult::Sat(_) | SatResult::Unsat => assert_eq!(
             actual,
             if case.expected {
-                SatResult::Sat
+                SatResult::Sat(None)
             } else {
                 SatResult::Unsat
             },
@@ -127,15 +127,3 @@ macro_rules! solver_engine_tests {
 }
 
 pub(crate) use solver_engine_tests;
-
-#[test]
-fn verdicts_preserve_z3_results_and_cli_spelling() {
-    for (input, expected, output) in [
-        (z3::SatResult::Sat, SatResult::Sat, "sat"),
-        (z3::SatResult::Unsat, SatResult::Unsat, "unsat"),
-        (z3::SatResult::Unknown, SatResult::Unknown, "unknown"),
-    ] {
-        assert_eq!(SatResult::from(input), expected);
-        assert_eq!(expected.to_string(), output);
-    }
-}

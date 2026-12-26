@@ -10,7 +10,7 @@ use crate::sat::tableau::core::UnsatCore;
 use crate::sat::tableau::node::{Node, NodeFormula};
 use crate::sat::tableau::solver::Solver;
 use crate::sat::tableau::store::Store;
-use crate::sat::tableau::trace::{Trace, TraceBuilder};
+use crate::sat::tableau::trace::extract_trace;
 
 #[cfg(test)]
 mod tests;
@@ -28,17 +28,15 @@ pub struct Tableau {
     pub graph: Option<Graph>,
     pub store: Option<Store>,
     pub unsat_core: Option<UnsatCore>,
-    trace_builder: Option<TraceBuilder>,
-    pub trace: Option<Trace>,
 }
 
 enum FrameState {
     Pending,
     Exploring {
         children: std::vec::IntoIter<Node>,
-        result: SatResult,
+        result: SatResult<()>,
     },
-    Completed(SatResult),
+    Completed(SatResult<()>),
 }
 
 struct Frame {
@@ -56,7 +54,7 @@ impl Frame {
         }
     }
 
-    fn propagate_child(&mut self, child: &Node, outcome: SatResult) {
+    fn propagate_child(&mut self, child: &Node, outcome: SatResult<()>) {
         let FrameState::Exploring { children, result } = &mut self.state else {
             unreachable!("only exploring frames have children");
         };
@@ -69,9 +67,9 @@ impl Frame {
                 *result = SatResult::Unsat;
             }
             // Only a main branch can establish satisfiability.
-            SatResult::Sat if !auxiliary => {
+            SatResult::Sat(()) if !auxiliary => {
                 *children = Default::default();
-                *result = SatResult::Sat;
+                *result = SatResult::Sat(());
             }
             SatResult::Unknown if !auxiliary => *result = SatResult::Unknown,
             _ => {}
@@ -97,19 +95,12 @@ impl Tableau {
         } else {
             None
         };
-        let trace = if tableau_options.trace_extraction {
-            Some(TraceBuilder::new())
-        } else {
-            None
-        };
         Tableau {
             options,
             tableau_options,
             graph,
             store,
             unsat_core,
-            trace_builder: trace,
-            trace: None,
         }
     }
 
@@ -173,16 +164,11 @@ impl Tableau {
             self.tableau_options.solver,
             &root,
         );
-        let result = self.tableau_loop(root, solver);
-        if result == SatResult::Sat
-            && let Some(builder) = self.trace_builder.take()
-        {
-            self.trace = Some(builder.freeze());
-        }
-        result
+        self.tableau_loop(root, solver)
     }
 
     fn tableau_loop(&mut self, root: Node, solver: Solver) -> SatResult {
+        let mut trace = None;
         let mut stack = vec![Frame::new(root, Rc::new(RefCell::new(solver)))];
 
         loop {
@@ -198,6 +184,11 @@ impl Tableau {
                         Some(result) => FrameState::Completed(result),
                         None => self.decompose_node(frame, advances_time),
                     };
+                    if self.tableau_options.trace_extraction
+                        && matches!(frame.state, FrameState::Completed(SatResult::Sat(())))
+                    {
+                        trace = extract_trace(&frame.node, ancestors);
+                    }
                 }
                 FrameState::Exploring { children, result } => {
                     if let Some(child) = children.next() {
@@ -205,11 +196,8 @@ impl Tableau {
                         let child = Frame::new(child, Rc::clone(&frame.solver));
                         stack.push(child);
                     } else {
-                        // Record the result of the completed subtree.
-                        match *result {
-                            SatResult::Sat => self.update_trace(&frame.node),
-                            SatResult::Unsat if advances_time => self.cache_rejection(&frame.node),
-                            _ => {}
+                        if advances_time && *result == SatResult::Unsat {
+                            self.cache_rejection(&frame.node);
                         }
                         frame.state = FrameState::Completed(*result);
                     }
@@ -217,7 +205,11 @@ impl Tableau {
                 // Pass the result to the parent or return it at the root.
                 FrameState::Completed(result) => {
                     let Some(parent) = ancestors.last_mut() else {
-                        return *result;
+                        return match result {
+                            SatResult::Sat(()) => SatResult::Sat(trace),
+                            SatResult::Unsat => SatResult::Unsat,
+                            SatResult::Unknown => SatResult::Unknown,
+                        };
                     };
                     parent.solver.borrow_mut().pop();
                     parent.propagate_child(&frame.node, *result);
@@ -232,7 +224,7 @@ impl Tableau {
         frame: &Frame,
         depth: usize,
         advances_time: bool,
-    ) -> Option<SatResult> {
+    ) -> Option<SatResult<()>> {
         let node = &frame.node;
         let mut solver = frame.solver.borrow_mut();
         solver.push();
@@ -263,10 +255,7 @@ impl Tableau {
     fn decompose_node(&mut self, frame: &mut Frame, advances_time: bool) -> FrameState {
         let node = &frame.node;
         let Some(children) = self.decompose(node) else {
-            if let Some(trace) = &mut self.trace_builder {
-                trace.add_node(node);
-            }
-            return FrameState::Completed(SatResult::Sat);
+            return FrameState::Completed(SatResult::Sat(()));
         };
         self.add_graph_children(node, &children);
         if advances_time {
@@ -276,16 +265,6 @@ impl Tableau {
         FrameState::Exploring {
             children: children.into_iter(),
             result: SatResult::Unsat,
-        }
-    }
-
-    fn update_trace(&mut self, node: &Node) {
-        if let Some(trace) = &mut self.trace_builder {
-            if node.implies.is_some() {
-                trace.reset();
-            } else if node.is_poised() {
-                trace.add_node(node);
-            }
         }
     }
 

@@ -32,8 +32,9 @@ fn test_terminal_sat_trace(#[case] formula: &str, #[case] expected: &str) {
         ..Default::default()
     };
     let mut tableau = Tableau::new(GeneralOptions::default(), options);
-    assert_eq!(tableau.make_tableau_from_str(formula), SatResult::Sat);
-    let trace = tableau.trace.expect("SAT should produce a trace");
+    let SatResult::Sat(Some(trace)) = tableau.make_tableau_from_str(formula) else {
+        panic!("SAT should produce a trace");
+    };
     assert_eq!(trace.length(), 0);
     let states = trace.full_trace();
     assert_eq!(states.len(), 1);
@@ -56,10 +57,10 @@ fn test_depth_reached() {
 }
 
 #[rstest::rstest]
-#[case(0, "a", SatResult::Sat)]
+#[case(0, "a", SatResult::Sat(None))]
 #[case(0, "a && !a", SatResult::Unsat)]
 #[case(0, "a || b", SatResult::Unknown)]
-#[case(1, "a || b", SatResult::Sat)]
+#[case(1, "a || b", SatResult::Sat(None))]
 fn depth_limit_counts_edges_from_root(
     #[case] max_depth: usize,
     #[case] formula: &str,
@@ -88,8 +89,9 @@ fn backtracking_restores_parent_constraints(#[case] memoization: bool) {
     };
     let mut tableau = Tableau::new(GeneralOptions::default(), options);
     let result = tableau.make_tableau_from_str("(a && F[1,1] b && G[1,1] !b) || (!a && F[1,1] c)");
-    assert_eq!(result, SatResult::Sat);
-    let trace = tableau.trace.unwrap();
+    let SatResult::Sat(Some(trace)) = result else {
+        panic!("Expected a trace after backtracking");
+    };
     assert!(trace.eval(0).iter().any(|f| f.to_string() == "(!a)"));
     assert!(trace.eval(1).iter().any(|f| f.to_string() == "c"));
 }
@@ -97,8 +99,8 @@ fn backtracking_restores_parent_constraints(#[case] memoization: bool) {
 #[rstest::rstest]
 #[case::unknown_then_unsat("F[1,1] a || false", SatResult::Unknown)]
 #[case::unsat_then_unknown("false || F[1,1] a", SatResult::Unknown)]
-#[case::unknown_then_sat("F[1,1] a || b", SatResult::Sat)]
-#[case::sat_then_unknown("b || F[1,1] a", SatResult::Sat)]
+#[case::unknown_then_sat("F[1,1] a || b", SatResult::Sat(None))]
+#[case::sat_then_unknown("b || F[1,1] a", SatResult::Sat(None))]
 #[case::both_unsat("false || false", SatResult::Unsat)]
 #[case::both_unknown("F[1,1] a || F[1,1] b", SatResult::Unknown)]
 fn disjunction_at_depth_limit(#[case] formula: &str, #[case] expected: SatResult) {
@@ -129,4 +131,62 @@ fn auxiliary_branch_keeps_unexplored_alternatives(#[case] simple_first: bool) {
         tableau.make_tableau_from_str("F[1,2] false && G[1,2] F[0,1] c"),
         SatResult::Unknown
     );
+}
+
+#[test]
+fn each_result_owns_its_trace() {
+    let mut tableau = Tableau::new(
+        GeneralOptions::default(),
+        TableauOptions {
+            trace_extraction: true,
+            ..Default::default()
+        },
+    );
+    let first = tableau.make_tableau_from_str("a");
+    let second = tableau.make_tableau_from_str("b");
+    assert_eq!(tableau.make_tableau_from_str("a && !a"), SatResult::Unsat);
+    tableau.tableau_options.trace_extraction = false;
+    assert_eq!(tableau.make_tableau_from_str("c"), SatResult::Sat(None));
+
+    for (result, expected) in [(first, "a"), (second, "b")] {
+        let SatResult::Sat(Some(trace)) = result else {
+            panic!("Expected a trace for {expected}");
+        };
+        assert_eq!(trace.eval(0)[0].to_string(), expected);
+    }
+}
+
+#[test]
+fn trace_records_states_in_time_order() {
+    let options = TableauOptions {
+        trace_extraction: true,
+        ..Default::default()
+    };
+    let mut tableau = Tableau::new(GeneralOptions::default(), options);
+    let SatResult::Sat(Some(trace)) = tableau.make_tableau_from_str("a && F[1,1] b") else {
+        panic!("Expected a temporal trace");
+    };
+    assert_eq!(trace.length(), 1);
+    assert_eq!(trace.eval(0)[0].to_string(), "a");
+    assert_eq!(trace.eval(1)[0].to_string(), "b");
+}
+
+#[test]
+fn simple_first_trace_includes_the_main_temporal_obligation() {
+    let options = TableauOptions {
+        trace_extraction: true,
+        simple_first: true,
+        formula_optimizations: false,
+        formula_simplifications: false,
+        ..Default::default()
+    };
+    let mut tableau = Tableau::new(GeneralOptions::default(), options);
+    let SatResult::Sat(Some(trace)) = tableau.make_tableau_from_str("G[2,4] a && G[2,4] F[1,1] b")
+    else {
+        panic!("Expected a trace for the main branch");
+    };
+    for time in 2..=4 {
+        assert!(trace.eval(time).iter().any(|f| f.to_string() == "a"));
+        assert!(trace.eval(time + 1).iter().any(|f| f.to_string() == "b"));
+    }
 }
